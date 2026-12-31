@@ -7,7 +7,7 @@ const STRENGTH_COLOR = {
   weak:     { bg: 'rgba(77,201,167,0.10)', border: 'rgba(77,201,167,0.28)',text: '#4dc9a7', label: 'WEAK' },
 };
 
-const CAT_ORDER = ['Value/Bluff', 'Strong Hand', 'Eyes', 'Brows', 'Mouth', 'Face', 'Head', 'Folding'];
+const CAT_ORDER = ['Value/Bluff', 'Strong Hand', 'Eyes', 'Brows', 'Mouth', 'Face', 'Head', 'Bet Sizing', 'Folding'];
 
 function TellCard({ tell }) {
   if (!tell.hasData) {
@@ -36,7 +36,9 @@ function TellCard({ tell }) {
     <div style={card(col.bg, col.border)}>
       <div style={{ display:'flex', justifyContent:'space-between', alignItems:'center', marginBottom:5 }}>
         <span style={{ fontSize:12, fontWeight:700, color:'#edf2ff' }}>{tell.icon} {tell.name}</span>
-        <span style={{ fontSize:9, fontWeight:800, color:col.text, letterSpacing:'0.08em' }}>{col.label}</span>
+        <span style={{ fontSize:9, fontWeight:800, color: tell.confirmed ? col.text : '#7d96b3', letterSpacing:'0.08em' }}>
+          {tell.confirmed ? `CONFIRMED · ${col.label}` : 'COULD BE CHANCE'}
+        </span>
       </div>
       <div style={{ fontSize:11, color:'#8aaecc', lineHeight:1.55, marginBottom:6 }}>{tell.description}</div>
       <div style={{ height:3, borderRadius:2, background:'rgba(255,255,255,0.06)', overflow:'hidden', marginBottom:5 }}>
@@ -44,7 +46,7 @@ function TellCard({ tell }) {
       </div>
       <div style={{ fontSize:9, color:'#3a5a7a', display:'flex', justifyContent:'space-between' }}>
         <span>{dir}</span>
-        <span>{tell.aSamples} vs {tell.bSamples} samples</span>
+        <span>q = {tell.q.toFixed(3)} · {tell.aSamples} vs {tell.bSamples} samples</span>
       </div>
     </div>
   );
@@ -80,7 +82,7 @@ export default function TellsPanel() {
     return () => clearInterval(timerRef.current);
   }, [open]);
 
-  const strongCount = report?.tells?.filter(t => t.hasData && (t.strength === 'strong' || t.strength === 'moderate')).length ?? 0;
+  const strongCount = report?.tells?.filter(t => t.confirmed).length ?? 0;
   const catEntries  = report
     ? CAT_ORDER.filter(c => report.byCategory?.[c]?.length).map(c => [c, report.byCategory[c]])
     : [];
@@ -110,7 +112,7 @@ export default function TellsPanel() {
               <div>
                 <div style={{ fontSize:16, fontWeight:800, color:'#edf2ff' }}>Tell Analysis</div>
                 <div style={{ fontSize:10, color:'#3a5a7a', marginTop:2 }}>
-                  {report ? `${report.totalSamples} resolved actions · ${report.valueSamples} value · ${report.bluffSamples} bluff` : 'Loading…'}
+                  {report ? `${report.totalSamples} resolved actions · ${report.valueSamples} winning bets · ${report.lostBetSamples} losing bets` : 'Loading…'}
                 </div>
               </div>
               <button onClick={() => setOpen(false)} style={{ width:30, height:30, borderRadius:'50%', border:'none', background:'rgba(255,255,255,0.09)', color:'#9cb3d0', fontSize:15, cursor:'pointer', fontWeight:700, display:'flex', alignItems:'center', justifyContent:'center' }}>×</button>
@@ -132,7 +134,7 @@ export default function TellsPanel() {
 
             {/* Disclaimer */}
             <div style={{ padding:'8px 18px 2px', fontSize:10, color:'#2a4a6a', lineHeight:1.5, flexShrink:0 }}>
-              Minimum 5 samples per comparison group. Single events are ignored — only repeated patterns are flagged.
+              Minimum 5 samples per comparison group. A tell is confirmed only if it survives a permutation test with a 5% false discovery rate.
             </div>
 
             {/* Content */}

@@ -5,9 +5,12 @@
 //   2. Value (bet/raise → won)  vs Bluff (bet/raise → lost) — does your face differ on real hands?
 //   3. Strong passive (check/call → won) vs Weak passive (check/call → lost) — slow-play signals?
 
-const MIN_SAMPLES = 5;
+import { benjaminiHochberg, permutationPValue } from './stats.js';
 
-class TellDetector {
+const MIN_SAMPLES = 5;
+const MAX_FALSE_DISCOVERY_RATE = 0.05;
+
+export class TellDetector {
   constructor() {
     this.frames        = [];
     this.blinkEvents   = [];
@@ -514,6 +517,14 @@ class TellDetector {
 
   // ── Report generation ──────────────────────────────────────────────────────
   getReport() {
+    // The panel polls every 2 s; only redo the statistics when something changed.
+    const last = this.actionLog.at(-1);
+    const key  = `${this.actionLog.length}:${last?.t}:${last?.outcome}`;
+    if (this._cache?.key !== key) this._cache = { key, report: this._buildReport() };
+    return this._cache.report;
+  }
+
+  _buildReport() {
     // Use ALL logged actions (with or without outcome) for sizing-based tells
     // Use only resolved actions for outcome-based tells
     const allResolved = this.actionLog.filter(e => e.outcome !== null);
@@ -573,11 +584,16 @@ class TellDetector {
       const strength = absD > 0.8 ? 'strong' : absD > 0.4 ? 'moderate' : absD > 0.18 ? 'weak' : 'none';
 
       return {
-        ...tell, hasData: true, d, strength,
+        ...tell, hasData: true, d, strength, p: permutationPValue(vA, vB),
         description: d > 0.18 ? tell.descHigh : d < -0.18 ? tell.descLow : 'No significant pattern yet.',
         aSamples: grpA.length, bSamples: grpB.length,
       };
     });
+
+    // Dozens of comparisons run at once, so some look strong by luck. Control for that.
+    const tested = tells.filter(t => t.hasData);
+    const q = benjaminiHochberg(tested.map(t => t.p));
+    tested.forEach((t, i) => { t.q = q[i]; t.confirmed = q[i] <= MAX_FALSE_DISCOVERY_RATE; });
 
     // Sort: strong tells first, then moderate, then weak, then learning (no data)
     const order = { strong: 0, moderate: 1, weak: 2, none: 3 };
