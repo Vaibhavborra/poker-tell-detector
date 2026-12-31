@@ -89,10 +89,12 @@ export default function CameraOverlay() {
   const [faceReady, setFaceReady] = useState(false);
   const [faceDetected, setFaceDetected] = useState(false);
 
-  cornerRef.current   = corner;
-  expandedRef.current = expanded;
-  posRef.current      = pos;
-  sizeRef.current     = expanded ? LARGE : SMALL;
+  useEffect(() => {
+    cornerRef.current   = corner;
+    expandedRef.current = expanded;
+    posRef.current      = pos;
+    sizeRef.current     = expanded ? LARGE : SMALL;
+  }, [corner, expanded, pos]);
 
   // ── Camera access ──────────────────────────────────────────────────────────
   useEffect(() => {

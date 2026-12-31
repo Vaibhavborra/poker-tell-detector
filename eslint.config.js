@@ -17,5 +17,9 @@ export default defineConfig([
       globals: globals.browser,
       parserOptions: { ecmaFeatures: { jsx: true } },
     },
+    rules: {
+      // The deal animation and bot turns are timer-driven, so effects start state changes on purpose.
+      'react-hooks/set-state-in-effect': 'off',
+    },
   },
 ])

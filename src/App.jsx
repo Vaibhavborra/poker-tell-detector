@@ -41,7 +41,9 @@ function playSound(type) {
       tone(ctx, 220, 0, 0.08, 0.4, 'triangle');
       tone(ctx, 160, 0.06, 0.18, 0.25, 'triangle');
     }
-  } catch (_) {}
+  } catch {
+    // Sound is optional: some browsers block audio until the first tap.
+  }
 }
 
 // ─── Card ─────────────────────────────────────────────────────────────────────
@@ -102,7 +104,7 @@ function BetBadge({ amount }) {
 
 // ─── App ──────────────────────────────────────────────────────────────────────
 export default function App() {
-  const engineRef      = useRef(new PokerGame());
+  const [engine]       = useState(() => new PokerGame());
   const nextHandTimer  = useRef(null);
   const botTimer       = useRef(null);
   const dealTimer      = useRef(null);
@@ -110,7 +112,7 @@ export default function App() {
 
   const [gameState,     setGameState]     = useState(null);
   const [message,       setMessage]       = useState('Dealing…');
-  const [wagerAmount,   setWagerAmount]   = useState(engineRef.current.bigBlind);
+  const [wagerAmount,   setWagerAmount]   = useState(engine.bigBlind);
   const [botThinking,   setBotThinking]   = useState(false);
   const [dealStep,      setDealStep]      = useState(0);
   const [isDealing,     setIsDealing]     = useState(true);
@@ -119,19 +121,19 @@ export default function App() {
   const [raiseAction,   setRaiseAction]   = useState('raise');
   const [buyIns,        setBuyIns]        = useState({ player: 0, bot: 0 });
 
-  const BB = engineRef.current.bigBlind;
+  const BB = engine.bigBlind;
 
   const syncState = () => {
-    const state = engineRef.current.getState();
-    state.availableActions = engineRef.current.getAvailableActions(state.toAct);
+    const state = engine.getState();
+    state.availableActions = engine.getAvailableActions(state.toAct);
     setGameState(state);
   };
 
   const startNewHand = (rebuy = false) => {
     if (nextHandTimer.current) { clearTimeout(nextHandTimer.current); nextHandTimer.current = null; }
-    if (rebuy) { engineRef.current.resetMatch(); setMessage('Stacks reset — new hand.'); }
+    if (rebuy) { engine.resetMatch(); setMessage('Stacks reset — new hand.'); }
     else setMessage('Dealing…');
-    engineRef.current.startHand();
+    engine.startHand();
     setWagerAmount(BB);
     setIsDealing(true);
     setDealStep(0);
@@ -163,20 +165,20 @@ export default function App() {
     if (!gameState || gameState.winner || isDealing || gameState.toAct !== 'bot') return;
     // Use ref to check thinking state without adding it to deps (which would cancel the timer)
     if (botThinkingRef.current) return;
-    if (!engineRef.current.canAct('bot')) return;
+    if (!engine.canAct('bot')) return;
 
     botThinkingRef.current = true;
     setBotThinking(true);
     setMessage('Bot is thinking…');
 
     botTimer.current = setTimeout(() => {
-      if (!engineRef.current.canAct('bot')) {
+      if (!engine.canAct('bot')) {
         botThinkingRef.current = false;
         setBotThinking(false);
         syncState();
         return;
       }
-      const d = engineRef.current.botAction();
+      const d = engine.botAction();
       if (d) {
         const { action, amount } = d;
         setMessage(action === 'fold' || action === 'check' ? `Bot ${action}.` : `Bot ${action} ${amount}.`);
@@ -189,12 +191,26 @@ export default function App() {
     return () => clearTimeout(botTimer.current);
   }, [gameState?.toAct, gameState?.street, gameState?.winner, isDealing, reducedMotion]);
 
+  const finishHand = () => {
+    const result = engine.getState().handLog?.result;
+    if (!result) return;
+    tellDetector.updateOutcome(result.winner);
+    let msg = result.method === 'fold'
+      ? `${result.winner === 'player' ? 'You win' : 'Bot wins'} by fold.`
+      : `${result.winner === 'player' ? 'You win' : result.winner === 'bot' ? 'Bot wins' : 'Split pot'} — ${result.playerHand?.name ?? 'showdown'}.`;
+    const { playerStack, botStack } = engine.getState();
+    if (playerStack <= 0 || botStack <= 0) msg += ' Rebuy incoming.';
+    setMessage(msg);
+  };
+
+  // Runs for every finished hand, whoever ended it, so tells get the right outcome.
   useEffect(() => {
     if (!gameState?.winner) return;
-    const result = engineRef.current.getState().handLog?.result;
+    finishHand();
+    const result = engine.getState().handLog?.result;
     if (gameState.winner === 'player') playSound('win');
     else if (result?.method === 'fold') playSound('fold');
-    else playSound('lose');
+    else if (gameState.winner === 'bot') playSound('lose');
 
     // 3.5 s to see the result before next hand
     nextHandTimer.current = setTimeout(() => {
@@ -210,34 +226,21 @@ export default function App() {
       startNewHand(rebuy);
     }, reducedMotion ? 1500 : 3500);
     return () => clearTimeout(nextHandTimer.current);
-  }, [gameState?.winner, reducedMotion]);
+  }, [gameState?.winner, gameState?.handNumber, reducedMotion]);
 
   useEffect(() => {
     const disabled = !(gameState?.toAct === 'player' && !botThinking && !isDealing && !gameState?.winner);
     if (disabled) setRaiseMode(false);
   }, [gameState?.toAct, botThinking, isDealing, gameState?.winner]);
 
-  const finishHand = () => {
-    const result = engineRef.current.getState().handLog?.result;
-    if (!result) return;
-    tellDetector.updateOutcome(result.winner);
-    let msg = result.method === 'fold'
-      ? `${result.winner === 'player' ? 'You win' : 'Bot wins'} by fold.`
-      : `${result.winner === 'player' ? 'You win' : result.winner === 'bot' ? 'Bot wins' : 'Split pot'} — ${result.playerHand?.name ?? 'showdown'}.`;
-    const { playerStack, botStack } = engineRef.current.getState();
-    if (playerStack <= 0 || botStack <= 0) msg += ' Rebuy incoming.';
-    setMessage(msg);
-  };
-
   const handlePlayerAction = (action, amount = wagerAmount) => {
     if (!(gameState?.toAct === 'player' && !botThinking && !isDealing && !gameState?.winner)) return;
-    const success = engineRef.current.playerAction(action, amount);
+    const success = engine.playerAction(action, amount);
     if (success === false) return;
     tellDetector.recordAction(action, amount, gameState.pot);
     setMessage(action === 'fold' || action === 'check' ? `You ${action}.` : `You ${action} ${amount}.`);
     setRaiseMode(false);
     syncState();
-    if (engineRef.current.winner) finishHand();
   };
 
   if (!gameState) return (
