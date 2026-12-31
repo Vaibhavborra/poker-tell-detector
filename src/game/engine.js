@@ -20,13 +20,17 @@ function handDescription(cards) {
 function availableActionsFor(actor, state) {
   const commit = actor === 'player' ? state.playerCommit : state.botCommit;
   if (state.winner) return [];
-  if (state.currentBet === 0)        return ['check', 'bet'];
-  if (commit < state.currentBet)     return ['fold', 'call', 'raise'];
-  return ['check', 'raise']; // commit === currentBet: BB option or limped
+  const stack    = actor === 'player' ? state.playerStack : state.botStack;
+  const oppStack = actor === 'player' ? state.botStack : state.playerStack;
+  // Raising needs chips left after calling, and an opponent who can still respond.
+  const canRaise = stack > state.currentBet - commit && oppStack > 0;
+  if (state.currentBet === 0)    return ['check', 'bet'];
+  if (commit < state.currentBet) return canRaise ? ['fold', 'call', 'raise'] : ['fold', 'call'];
+  return canRaise ? ['check', 'raise'] : ['check']; // commit === currentBet: BB option or limped
 }
 
 // ─── Monte Carlo equity estimator ─────────────────────────────────────────────
-function estimateEquity(botHole, community, simCount = 200) {
+export function estimateEquity(botHole, community, simCount = 200, rng = Math.random) {
   const known     = new Set([...botHole, ...community]);
   const remaining = FULL_DECK.filter(c => !known.has(c));
   const commNeeded = 5 - community.length;
@@ -36,7 +40,7 @@ function estimateEquity(botHole, community, simCount = 200) {
   for (let i = 0; i < simCount; i++) {
     const need = 2 + commNeeded;
     for (let j = 0; j < need; j++) {
-      const r = j + Math.floor(Math.random() * (arr.length - j));
+      const r = j + Math.floor(rng() * (arr.length - j));
       const tmp = arr[j]; arr[j] = arr[r]; arr[r] = tmp;
     }
     const oppHole  = [arr[0], arr[1]];
@@ -70,7 +74,7 @@ function boardTexture(community) {
 
 // ─── Bot decision engine ───────────────────────────────────────────────────────
 function chooseBotAction(state) {
-  const { botHole, community, pot, currentBet, botCommit, botStack, street } = state;
+  const { botHole, community, pot, currentBet, botCommit, botStack, street, rng, simulations } = state;
   const available  = availableActionsFor('bot', state);
   const callCost   = Math.max(0, currentBet - botCommit);
   // "Free play": bot's commit already equals the bet (BB option, or checked around)
@@ -80,14 +84,14 @@ function chooseBotAction(state) {
   const texture    = boardTexture(community);
   const isRiver    = street === 'river';
   const isPreflop  = street === 'preflop';
-  const r          = Math.random();
-  const equity     = estimateEquity(botHole, community, isPreflop ? 150 : 250);
+  const r          = rng();
+  const equity     = estimateEquity(botHole, community, simulations ?? (isPreflop ? 150 : 250), rng);
 
   const clamp    = v  => Math.max(BIG_BLIND, Math.min(v, botStack));
   const betAmt   = fr => clamp(Math.round(pot * fr));
   const raiseAmt = fr => clamp(Math.round(pot * fr));
 
-  let action = 'check';
+  let action;
   let amount = BIG_BLIND;
 
   // ══════════════════════════════════════════════════════════
@@ -160,7 +164,15 @@ function chooseBotAction(state) {
 
 // ─── PokerGame ────────────────────────────────────────────────────────────────
 export class PokerGame {
-  constructor({ startingStacks = { player: 1000, bot: 1000 }, bigBlind = BIG_BLIND } = {}) {
+  // rng and simulations are injectable so tests can replay exact hands quickly.
+  constructor({
+    startingStacks = { player: 1000, bot: 1000 },
+    bigBlind = BIG_BLIND,
+    rng = Math.random,
+    simulations,
+  } = {}) {
+    this.rng            = rng;
+    this.simulations    = simulations;
     this.startingStacks = startingStacks;
     this.bigBlind       = bigBlind;
     this.handNumber     = 0;
@@ -182,12 +194,11 @@ export class PokerGame {
     this.dealerSeat    = this.dealerSeat === 0 ? 1 : 0; // alternate each hand
     this.actedThisStreet = new Set();
 
-    this.deck         = shuffleDeck(createDeck());
+    this.deck         = shuffleDeck(createDeck(), this.rng);
     this.playerHole   = this.deck.splice(0, 2);
     this.botHole      = this.deck.splice(0, 2);
     this.community    = [];
     this.street       = 'preflop';
-    this.currentBet   = BIG_BLIND;
     this.winner       = null;
     this.lastAction   = null;
     this.lastActor    = null;
@@ -195,22 +206,21 @@ export class PokerGame {
     if (this.dealerSeat === 0) {
       // Player is button (SB), bot is BB
       // Preflop: player (SB) acts first
-      this.playerStack -= SMALL_BLIND;
-      this.botStack    -= BIG_BLIND;
-      this.playerCommit = SMALL_BLIND;
-      this.botCommit    = BIG_BLIND;
+      this.playerCommit = Math.min(SMALL_BLIND, this.playerStack);
+      this.botCommit    = Math.min(BIG_BLIND, this.botStack);
       this.toAct        = 'player';
     } else {
       // Bot is button (SB), player is BB
       // Preflop: bot (SB) acts first
-      this.botStack    -= SMALL_BLIND;
-      this.playerStack -= BIG_BLIND;
-      this.botCommit    = SMALL_BLIND;
-      this.playerCommit = BIG_BLIND;
+      this.botCommit    = Math.min(SMALL_BLIND, this.botStack);
+      this.playerCommit = Math.min(BIG_BLIND, this.playerStack);
       this.toAct        = 'bot';
     }
 
-    this.pot = SMALL_BLIND + BIG_BLIND;
+    this.playerStack -= this.playerCommit;
+    this.botStack    -= this.botCommit;
+    this.currentBet   = Math.max(this.playerCommit, this.botCommit);
+    this.pot          = this.playerCommit + this.botCommit;
 
     this.handLog = {
       handNumber:  this.handNumber,
@@ -222,6 +232,14 @@ export class PokerGame {
       actions:     [],
       result:      null,
     };
+
+    // A blind can put a short stack all-in before anyone acts.
+    if (this.playerStack === 0 || this.botStack === 0) {
+      const short = this.playerStack === 0 ? 'player' : 'bot';
+      const other = opponent(short);
+      if (this[`${other}Commit`] >= this[`${short}Commit`]) this._runOutBoard();
+      else this.toAct = other;
+    }
   }
 
   getState() {
@@ -249,6 +267,10 @@ export class PokerGame {
 
   playerAction(action, amount = this.bigBlind) {
     if (!this.canAct('player')) return false;
+    if (!this.getAvailableActions('player').includes(action)) return false;
+    if (!Number.isFinite(amount) || amount <= 0) return false;
+    amount = Math.floor(amount);
+    if (amount < 1) return false;
     this._takeAction('player', action, amount);
     return true;
   }
@@ -256,9 +278,9 @@ export class PokerGame {
   botAction() {
     if (!this.canAct('bot')) return false;
     const { action, amount } = chooseBotAction(this);
-    const actualCallAmount   = this.currentBet - this.botCommit;
     this._takeAction('bot', action, amount);
-    return { action, amount: action === 'call' ? Math.max(0, actualCallAmount) : amount };
+    // Report what was really wagered: the engine caps bets at the stack.
+    return { action, amount: this.handLog.actions.at(-1).amount };
   }
 
   _takeAction(actor, action, amount) {
@@ -318,17 +340,12 @@ export class PokerGame {
     this.lastActor  = actor;
 
     if ((action === 'check' || action === 'call') && this._bettingRoundComplete()) {
-      this._advanceStreet();
+      if (this.playerStack === 0 || this.botStack === 0) this._runOutBoard();
+      else this._advanceStreet();
       return;
     }
 
-    if (action !== 'check' && action !== 'call') {
-      // bet or raise: other player must respond
-      this.toAct = opponentName;
-    } else {
-      // check or call but round not complete: other player acts
-      this.toAct = opponentName;
-    }
+    this.toAct = opponentName;
   }
 
   _logAction(actor, action, amount) {
@@ -345,6 +362,9 @@ export class PokerGame {
 
   // ─── Betting round complete only when BOTH players have acted ─────────────
   _bettingRoundComplete() {
+    // An all-in player has no more decisions, so a call or check closes the action.
+    if (this.playerStack === 0 || this.botStack === 0) return true;
+
     // Both must have voluntarily acted this street
     if (!this.actedThisStreet.has('player') || !this.actedThisStreet.has('bot')) return false;
 
@@ -354,6 +374,17 @@ export class PokerGame {
     }
     // Bets equalised
     return this.playerCommit === this.currentBet && this.botCommit === this.currentBet;
+  }
+
+  // Nobody can bet any more: return the unmatched chips and deal to showdown.
+  _runOutBoard() {
+    const matched = Math.min(this.playerCommit, this.botCommit);
+    for (const actor of ['player', 'bot']) {
+      const excess = this[`${actor}Commit`] - matched;
+      this[`${actor}Stack`] += excess;
+      this.pot -= excess;
+    }
+    while (!this.winner) this._advanceStreet();
   }
 
   _advanceStreet() {
@@ -394,8 +425,11 @@ export class PokerGame {
     let winner;
     if (winners.length === 2) {
       winner = 'split';
+      // The odd chip goes to the player out of position (the non-button).
       const half = Math.floor(this.pot / 2);
-      this.playerStack += half; this.botStack += half;
+      const odd  = this.pot % 2;
+      this.playerStack += half + (this.dealerSeat === 1 ? odd : 0);
+      this.botStack    += half + (this.dealerSeat === 0 ? odd : 0);
     } else if (winners[0] === pHand) {
       winner = 'player'; this.playerStack += this.pot;
     } else {
