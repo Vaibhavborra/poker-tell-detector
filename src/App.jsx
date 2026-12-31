@@ -197,7 +197,7 @@ export default function App() {
     tellDetector.updateOutcome(result.winner);
     let msg = result.method === 'fold'
       ? `${result.winner === 'player' ? 'You win' : 'Bot wins'} by fold.`
-      : `${result.winner === 'player' ? 'You win' : result.winner === 'bot' ? 'Bot wins' : 'Split pot'} — ${result.playerHand?.name ?? 'showdown'}.`;
+      : `${result.winner === 'player' ? 'You win' : result.winner === 'bot' ? 'Bot wins' : 'Split pot'} — ${(result.winner === 'bot' ? result.botHand : result.playerHand)?.name ?? 'showdown'}.`;
     const { playerStack, botStack } = engine.getState();
     if (playerStack <= 0 || botStack <= 0) msg += ' Rebuy incoming.';
     setMessage(msg);
